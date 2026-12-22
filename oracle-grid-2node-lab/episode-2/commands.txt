@@ -1,0 +1,86 @@
+TWO NODES, EPISODE 2: REPLACE THE ENGINE (Grid 19c -> 26ai, rolling)   The Engineer's Notebook
+Learning lab only, not for production: 3 GB per node (Oracle asks for 8 GB), unpatched 19.3 base release, firewall off.
+Independent channel, not affiliated with or endorsed by Oracle. Follow Oracle's documentation for real systems.
+[root] [grid] = the user.  BOTH = run on db01 and db02.  Log in: ssh root@<db01 address>, then su - grid where it says [grid].
+There is no database in this series.
+Start: the cluster of episode 1, both nodes up. Take a VMware snapshot of both machines AND a copy of C:\RAC\shared first.
+On a real system also: a backup, a plan to go back (episode 3), and Oracle's list of patches your 19c needs before the upgrade.
+
+PART A  PREPARATION (done before the video starts)
+
+== A1  The new home                                               [root] BOTH
+mkdir -p /u01/app/23.26/grid && chown -R grid:oinstall /u01/app/23.26
+# Windows PowerShell: copy the 26ai Grid gold image, the answer file and the prep script to db01 (pre26-node.sh also to db02)
+scp LINUX.X64_2326100_grid_home.zip grid-upg.rsp grid@<db01 address>:/u01/stage/
+scp pre26-node.sh root@<db01 address>:/u01/stage/
+scp pre26-node.sh root@<db02 address>:/u01/stage/
+
+PART B  THE VIDEO
+
+== B1  Before: write down the state                               [grid] db01
+crsctl query crs activeversion -f
+crsctl check cluster -all
+olsnodes -n -s -t
+
+== B2  Unpack the new software next to the old one                [grid] db01
+cd /u01/app/23.26/grid
+unzip -q /u01/stage/LINUX.X64_2326100_grid_home.zip
+ls
+
+== B3  The pre-check, upgrade + rolling (about 3 minutes)          [grid] db01
+cd /u01/app/23.26/grid
+./runcluvfy.sh stage -pre crsinst -upgrade -rolling -src_crshome /u01/app/19.0.0/grid -dest_crshome /u01/app/23.26/grid -dest_version 23.0.0.0.0 -verbose > /u01/stage/upg-check-1.txt
+grep -E 'FAILED|Pre-check|suitability' /u01/stage/upg-check-1.txt | sort | uniq -c
+# here 7 failures: 2 packages, kernel.panic, /dev/shm, disk group, compatible.rdbms, memory
+
+== B4  Fix five of them with one script (read it first!)          [root] BOTH
+cat /u01/stage/pre26-node.sh
+bash /u01/stage/pre26-node.sh
+
+== B5  compatible.rdbms of the disk group (can be raised, never lowered)   [grid] db01
+echo "alter diskgroup OCRVOTE set attribute 'compatible.rdbms'='19.0.0.0.0';" | sqlplus -s / as sysasm
+echo "select name, compatibility, database_compatibility from v\$asm_diskgroup;" | sqlplus -s / as sysasm
+
+== B6  Check again                                                [grid] db01
+cd /u01/app/23.26/grid
+./runcluvfy.sh stage -pre crsinst -upgrade -rolling -src_crshome /u01/app/19.0.0/grid -dest_crshome /u01/app/23.26/grid -dest_version 23.0.0.0.0 -verbose > /u01/stage/upg-check-2.txt
+grep -E 'FAILED|Pre-check|suitability' /u01/stage/upg-check-2.txt | sort | uniq -c
+# left: Physical Memory (3 GB, 8 asked). Ignored in this lab only. On a real system: stop and add memory.
+
+== B7  The installer (puts the software on both nodes, about 9 minutes)   [grid] db01
+cd /u01/app/23.26/grid
+./gridSetup.sh -silent -responseFile /u01/stage/grid-upg.rsp -ignorePrereqFailure
+
+== B8  rootupgrade.sh: db01 first, wait until it has finished, THEN db02   [root]
+/u01/app/23.26/grid/rootupgrade.sh
+# second window, to follow the log:
+cd /u01/app/23.26/grid/install
+tail -n +1 --pid=$(pgrep -of 23.26/grid/rootupgrade.sh) -f $(ls -t root_*.log | head -1)
+# ... CLSRSC-325 succeeded on db01, then on db02:
+/u01/app/23.26/grid/rootupgrade.sh
+# while one node is upgraded, the other keeps the addresses. Between the two nodes ("mixed"):
+/u01/app/23.26/grid/bin/crsctl query crs activeversion -f
+/u01/app/23.26/grid/bin/crsctl query crs softwareversion db01
+/u01/app/23.26/grid/bin/crsctl query crs softwareversion db02
+/u01/app/23.26/grid/bin/crsctl check cluster -all
+
+== B9  Finish the setup (runs the post-check)                     [grid] db01
+cd /u01/app/23.26/grid
+./gridSetup.sh -executeConfigTools -responseFile /u01/stage/grid-upg.rsp -silent
+
+== B10 Point the grid user to the new home                        [grid] BOTH
+cp .bash_profile .bash_profile.19c
+sed -i 's#/u01/app/19.0.0/grid#/u01/app/23.26/grid#' .bash_profile
+exit
+which crsctl
+
+== B11 After: compare with before                                 [grid] db01
+crsctl query crs activeversion -f
+crsctl check cluster -all
+olsnodes -n -s -t
+crsctl query css votedisk
+
+== B12 Clean up, stop safely
+rm /u01/stage/grid-upg.rsp                 # [grid] db01
+# then, as in episode 1 but from the new home: crsctl stop cluster -all, crsctl stop crs on BOTH, shutdown -h now
+# both off: VMware snapshot of both machines AND a copy of the folder C:\RAC\shared (episode 3 starts here)

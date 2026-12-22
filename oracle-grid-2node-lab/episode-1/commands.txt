@@ -1,0 +1,199 @@
+TWO NODES, EPISODE 1: ORACLE 19c GRID CLUSTER AT HOME          The Engineer's Notebook
+Learning lab only, not for production: 3 GB per node (Oracle asks for 8 GB), 19.3 base release without patches, firewall off.
+Independent channel, not affiliated with or endorsed by Oracle. Follow Oracle's documentation for real systems.
+[root] [grid] = the user.  BOTH = run on db01 and db02.  Replace <PASSWORD>, <MAC ...> and the paths of your PC.
+There is no database in this series.
+
+PART A  PREPARATION (done before the video starts)
+
+== A1  Downloads (Windows PowerShell). Compare with the checksums on Oracle's download page
+Get-FileHash .\OracleLinux-R8-U10-x86_64-boot.iso -Algorithm SHA256
+Get-FileHash .\LINUX.X64_193000_grid_home.zip -Algorithm SHA256
+
+== A2  VMware networks and the two machines
+# Edit > Virtual Network Editor > Change Settings:
+#   VMnet8 (NAT)       subnet 192.168.19.0    mask 255.255.255.0   NAT gateway 192.168.19.2
+#   VMnet1 (host-only) subnet 192.168.174.0   mask 255.255.255.0
+# LAN segment: create it once, then choose the SAME segment in both machines
+# Linux installer, both machines: Minimal Install, first network card ON, swap 6 GB, kdump off
+# each machine: Oracle Linux 8.10, 2 CPUs, 3072 MB memory, 80 GB disk (not preallocated), 3 network cards
+
+== A3  Network card names and fixed addresses                      [root] BOTH
+# work over SSH on the first card's DHCP address (ip -br addr), so you can paste
+ip -br link                                # note the MAC address of each card
+mkdir -p /etc/systemd/network              # missing on Oracle Linux 8
+# one file per card; mgmt0 = NAT, pub0 = host-only, priv0 = LAN segment
+cat > /etc/systemd/network/70-mgmt0.link <<'EOF'
+[Match]
+MACAddress=<MAC OF THE NAT CARD>
+
+[Link]
+Name=mgmt0
+EOF
+# same for 70-pub0.link and 70-priv0.link
+rm -f /etc/sysconfig/network-scripts/ifcfg-ens*
+dracut -f --regenerate-all
+# db01 addresses; on db02 use .12 instead of .11
+nmcli con add type ethernet ifname mgmt0 con-name mgmt0 ipv4.method manual ipv4.addresses 192.168.19.11/24 ipv4.gateway 192.168.19.2 ipv4.dns 127.0.0.1 ipv4.dns-search exalab.lan ipv6.method disabled
+nmcli con add type ethernet ifname pub0  con-name pub0  ipv4.method manual ipv4.addresses 192.168.174.11/24 ipv4.never-default yes ipv6.method disabled
+nmcli con add type ethernet ifname priv0 con-name priv0 ipv4.method manual ipv4.addresses 192.168.120.11/24 ipv4.never-default yes ipv6.method disabled
+hostnamectl set-hostname db01.exalab.lan   # db02: db02.exalab.lan
+reboot                                     # then connect again: 192.168.19.11 (db02: .12)
+ip -br addr
+
+== A4  Name server and time                                        [root] BOTH
+# Windows PowerShell, in the course folder (repeat with .12 for db02)
+scp hosts.txt dnsmasq.conf dnsmasq.exalab.hosts make-udev-rules.sh root@192.168.19.11:/root/
+# [root] BOTH, in /root. The resolver is not running yet, so install first with the internet name server:
+echo "nameserver 192.168.19.2" > /etc/resolv.conf
+dnf -y install dnsmasq bind-utils chrony unzip tar
+cat hosts.txt >> /etc/hosts
+\cp -f dnsmasq.conf /etc/dnsmasq.conf ; \cp -f dnsmasq.exalab.hosts /etc/
+systemctl enable --now dnsmasq chronyd
+printf 'search exalab.lan\nnameserver 127.0.0.1\n' > /etc/resolv.conf
+nslookup rac-scan.exalab.lan               # three addresses
+chronyc tracking                           # Leap status : Normal
+
+== A5  Users, limits, kernel                                       [root] BOTH
+dnf -y install oracle-database-preinstall-19c ksh libnsl net-tools psmisc smartmontools sysstat
+for g in oinstall:54321 dba:54322 oper:54323 backupdba:54324 dgdba:54325 kmdba:54326 asmdba:54327 asmoper:54328 asmadmin:54329 racdba:54330; do
+  getent group ${g%%:*} >/dev/null || groupadd -g ${g##*:} ${g%%:*}; done
+useradd -u 54331 -g oinstall -G asmadmin,asmdba,asmoper,dba,racdba grid
+passwd grid
+id grid                        # same numbers on both nodes
+cat > /etc/security/limits.d/99-grid.conf <<'EOF'
+grid soft nofile 1024
+grid hard nofile 65536
+grid soft nproc 16384
+grid hard nproc 16384
+grid soft stack 10240
+grid hard stack 32768
+grid soft memlock unlimited
+grid hard memlock unlimited
+EOF
+mkdir -p /u01/app/19.0.0/grid /u01/app/grid /u01/app/oraInventory /u01/stage
+chown -R grid:oinstall /u01 ; chmod -R 775 /u01
+cat >> /home/grid/.bash_profile <<EOF
+export ORACLE_BASE=/u01/app/grid ORACLE_HOME=/u01/app/19.0.0/grid ORACLE_SID=+ASM$(hostname -s | tail -c 2)
+export PATH=\$ORACLE_HOME/bin:\$PATH
+EOF
+echo "vm.swappiness = 10" > /etc/sysctl.d/98-lab.conf ; sysctl --system
+grubby --update-kernel=ALL --args="transparent_hugepage=never"
+sed -i 's/^SELINUX=.*/SELINUX=permissive/' /etc/selinux/config      # lab only, as in the test build
+systemctl disable --now firewalld          # lab only, the network is inside your PC
+grep -q NOZEROCONF /etc/sysconfig/network || echo NOZEROCONF=yes >> /etc/sysconfig/network
+free -m                                    # swap should be about 6 GB
+reboot
+cat /sys/kernel/mm/transparent_hugepage/enabled      # [never]
+
+== A6  The three shared disks
+# Windows PowerShell, both machines switched off. -t 2 = preallocated
+$v = "C:\Program Files (x86)\VMware\VMware Workstation\vmware-vdiskmanager.exe"
+$s = "C:\RAC\shared" ; New-Item -ItemType Directory -Force $s
+& $v -c -s 2GB -a lsilogic -t 2 $s\QUORUM_DB.vmdk
+foreach ($d in "OCR1","OCR2") { & $v -c -s 3GB -a lsilogic -t 2 "$s\$d.vmdk" }
+# close VMware, copy each .vmx file as a backup, add the lines of vmx-shared-disks-3.txt to BOTH .vmx files, start both
+bash make-udev-rules.sh                    # [root] BOTH -> 3 disks
+
+== A7  SSH without a password                                      [grid]
+ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519                       # BOTH
+ssh-copy-id db01 ; ssh-copy-id db02                                        # BOTH
+ssh-keyscan -t ed25519 db01 db01.exalab.lan db01-priv db01-priv.exalab.lan db02 db02.exalab.lan db02-priv db02-priv.exalab.lan > ~/.ssh/known_hosts    # BOTH
+for h in db01 db02 db01.exalab.lan db02.exalab.lan; do ssh -o BatchMode=yes $h hostname; done    # BOTH: no question, 4 names
+
+== A8  Unpack the Grid software
+# Windows PowerShell: put your password into grid.rsp first
+scp LINUX.X64_193000_grid_home.zip grid.rsp grid@192.168.19.11:/u01/stage/
+# [grid] db01
+chmod 600 /u01/stage/grid.rsp
+cd /u01/app/19.0.0/grid && unzip -q /u01/stage/LINUX.X64_193000_grid_home.zip
+scp cv/rpm/cvuqdisk-*.rpm db02:/tmp/
+# [root] db01                              # then db02, from /tmp
+CVUQDISK_GRP=oinstall rpm -iv /u01/app/19.0.0/grid/cv/rpm/cvuqdisk-*.rpm
+CVUQDISK_GRP=oinstall rpm -iv /tmp/cvuqdisk-*.rpm      # db02
+
+PART B  THE VIDEO
+# log in from Windows PowerShell: ssh root@192.168.19.11 (db01), ssh root@192.168.19.12 (db02). The video uses short names for these two.
+# become the grid user: su - grid
+
+== B1  Check names, time, user, disks                              [root] BOTH
+ip -br addr
+cat /etc/systemd/network/70-*pub0.link
+nslookup rac-scan.exalab.lan | grep Address
+chronyc tracking | grep Leap
+id grid
+lsblk -o NAME,SIZE,SERIAL                  # same serial = same disk on both nodes
+ls -l /dev/exalab
+# fixed disk names: udev rules, not ASMLib. The script of A6 wrote one rule per disk:
+bash make-udev-rules.sh                    # safe to repeat, only before the install
+grep OCR1 /etc/udev/rules.d/99-exalab-asm.rules
+ls -lL /dev/exalab                         # owner grid, group asmadmin
+
+== B2  The error: INS-44000 / INS-06006                            [grid] db01
+for h in db01 db02; do ssh $h hostname; done
+ssh db02 hostname                          # once more, just before the installer
+export CV_ASSUME_DISTID=OEL7.8
+cd $ORACLE_HOME
+./gridSetup.sh -silent -responseFile /u01/stage/grid.rsp -ignorePrereqFailure
+# the real reason:
+./runcluvfy.sh stage -pre crsinst -n db01,db02 -verbose > /u01/stage/cluvfy-1.txt
+grep -m4 -iE 'PRVG-2002|protocol error|filename does not match' /u01/stage/cluvfy-1.txt
+
+== B3  Temporary scp wrapper                                       [root] BOTH
+# switches off a safety check: remove it again in B7
+mv /usr/bin/scp /usr/bin/scp.orig
+printf '#!/bin/sh\n/usr/bin/scp.orig -T "$@"\n' > /usr/bin/scp
+chmod 755 /usr/bin/scp
+cat /usr/bin/scp
+
+== B4  Check again, then install                                   [grid] db01
+export CV_ASSUME_DISTID=OEL7.8
+cd $ORACLE_HOME
+./runcluvfy.sh stage -pre crsinst -n db01,db02 -verbose > /u01/stage/cluvfy-2.txt
+grep -E 'FAILED|Pre-check' /u01/stage/cluvfy-2.txt | sort | uniq -c      # here: Physical Memory and /dev/shm
+grep -c PASSED /u01/stage/cluvfy-2.txt
+grep -A2 "PRVF-7530 :" /u01/stage/cluvfy-2.txt     # memory
+grep -A3 "PRVE-0426 :" /u01/stage/cluvfy-2.txt     # /dev/shm
+./gridSetup.sh -silent -responseFile /u01/stage/grid.rsp -ignorePrereqFailure
+
+== B5  Create the cluster                                          [root] db01, wait until it has finished, THEN db02
+/u01/app/oraInventory/orainstRoot.sh
+/u01/app/19.0.0/grid/root.sh
+# second window: follow the log
+cd /u01/app/19.0.0/grid/install
+tail -n +1 --pid=$(pgrep -of grid/root.sh) -f $(ls -t root_*.log | head -1)
+# [grid] db01, when both nodes say CLSRSC-325 ... succeeded
+export CV_ASSUME_DISTID=OEL7.8
+cd $ORACLE_HOME
+./gridSetup.sh -executeConfigTools -responseFile /u01/stage/grid.rsp -silent
+#   INS-43080 in this lab: the installer ran the post-check, and its clock test looked for ntpd (because of CV_ASSUME_DISTID=OEL7.8)
+crsctl check cluster -all
+olsnodes -n -s -t
+crsctl query css votedisk
+# why did the setup say "Configuration failed"?
+grep -oE "Verifying .*FAILED.*|Post-check.*" /u01/app/oraInventory/logs/GridSetupActions*/gridSetup*.log | sort -u
+systemctl is-active ntpd chronyd
+unset CV_ASSUME_DISTID
+cluvfy stage -post crsinst -n db01,db02 > /u01/stage/cluvfy-post.txt      # some minutes
+grep -E "^Verifying|Post-check" /u01/stage/cluvfy-post.txt                 # Post-check ... was successful
+# ignored in this lab: 3 GB memory (8 asked), 1.5 GB /dev/shm (2 asked), 19.3 without patches. Never do that in production.
+
+== B6  Pull the plug
+ping -t 192.168.174.14                     # Windows PowerShell; Ctrl+C ends it (the video uses -n 170 instead of -t)
+# VMware: db02, Power, Power Off
+olsnodes -n -s                             # [grid] db01
+crsctl stat res ora.db02.vip
+ip -br addr show pub0
+# power db02 on again, wait some minutes, run the first two commands again, then:
+crsctl query css votedisk                  # 3 voting disks
+
+== B7  Remove the wrapper, clean up                                [root] BOTH
+mv -f /usr/bin/scp.orig /usr/bin/scp
+rpm -V openssh-clients                     # no output = the original file
+rm /u01/stage/grid.rsp                     # db01: it holds your password. Before episode 2 you do not need it.
+
+== B8  Stop safely
+/u01/app/19.0.0/grid/bin/crsctl stop cluster -all      # [root] db01
+/u01/app/19.0.0/grid/bin/crsctl stop crs   # [root] BOTH
+shutdown -h now                            # [root] BOTH
+# both off: VMware snapshot of both machines AND a copy of the folder C:\RAC\shared

@@ -1,0 +1,7 @@
+# add to /etc/hosts on BOTH nodes. The SCAN name is NOT here: dnsmasq answers it.
+192.168.174.11  db01.exalab.lan db01
+192.168.174.12  db02.exalab.lan db02
+192.168.174.13  db01-vip.exalab.lan db01-vip
+192.168.174.14  db02-vip.exalab.lan db02-vip
+192.168.120.11  db01-priv.exalab.lan db01-priv
+192.168.120.12  db02-priv.exalab.lan db02-priv

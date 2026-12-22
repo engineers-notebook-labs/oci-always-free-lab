@@ -1,0 +1,83 @@
+TWO NODES, EPISODE 3: THE WAY BACK (Grid 26ai -> 19c)              The Engineer's Notebook
+Learning lab only, not for production: 3 GB per node (Oracle asks for 8 GB), unpatched 19.3 base release, firewall off.
+Independent channel, not affiliated with or endorsed by Oracle. Follow Oracle's documentation for real systems.
+[root] [grid] = the user.  BOTH = run on db01 and db02.  Log in: ssh root@<db01 address>, then su - grid where it says [grid].
+There is no database in this series.
+Start: the 26ai cluster of episode 2. The 19c home must still be there on both nodes. Changes made after the upgrade will be lost.
+A database already on 26ai will not start in a 19c cluster. The way back needs an outage: plan it before the upgrade.
+
+PART A  PREPARATION (done before the video starts)
+
+== A1  A folder for the downgrade (not inside the Grid home)       [root] BOTH
+mkdir -p /u01/stage/dg; chown grid:oinstall /u01/stage/dg
+
+== A2  The test resource (the video first builds it the wrong way, with /bin/true)   [root] db01
+/u01/app/23.26/grid/bin/crsctl add resource lab.witness -type cluster_resource -attr "ACTION_SCRIPT=/bin/true"
+/u01/app/23.26/grid/bin/crsctl start resource lab.witness
+/u01/app/23.26/grid/bin/crsctl stat res lab.witness
+# copy lab-witness.sh to /usr/local/bin/ on BOTH nodes: chmod 755 /usr/local/bin/lab-witness.sh
+
+PART B  THE VIDEO
+
+== B1  Save what you have                                         [root] db01
+/u01/app/23.26/grid/bin/ocrconfig -manualbackup
+/u01/app/23.26/grid/bin/crsctl stat res -t > /root/before-downgrade.txt
+/u01/app/23.26/grid/bin/crsctl query crs activeversion -f
+
+== B2  The order: db02 first, db01 last. db02:                     [root] db02
+cd /u01/stage/dg
+export ORACLE_HOME=/u01/app/23.26/grid
+/u01/app/23.26/grid/crs/install/rootcrs.sh -downgrade
+echo "exit code: $?"
+# CLSRSC-591 and exit code 0
+
+== B3  Look before the last step                                  [root] db01
+/u01/app/23.26/grid/bin/crsctl check cluster -all
+/u01/app/23.26/grid/bin/crsctl query crs activeversion -f
+
+== B4  db01, the last one                                          [root] db01
+cd /u01/stage/dg
+export ORACLE_HOME=/u01/app/23.26/grid
+/u01/app/23.26/grid/crs/install/rootcrs.sh -downgrade
+echo "exit code: $?"
+# in the video: exit code 25 (CLSRSC-349), because the test resource never stopped. Do NOT force, delete or run it again blindly.
+
+== B5  Find who refused to stop, start the services again          [root] db01
+grep -hE "CRS-2675|CRS-2799" $(ls -t /u01/app/grid/crsdata/db01/crsconfig/crsdowngrade_db01*.log | head -1)
+/u01/app/23.26/grid/bin/crsctl stat res lab.witness -f | grep ACTION_SCRIPT
+/u01/app/23.26/grid/bin/crsctl start resource -all
+
+== B6  Give the test resource an honest script, test the STOP       [root] db01
+cat /usr/local/bin/lab-witness.sh
+/usr/local/bin/lab-witness.sh start
+/u01/app/23.26/grid/bin/crsctl modify resource lab.witness -attr "ACTION_SCRIPT=/usr/local/bin/lab-witness.sh"
+/u01/app/23.26/grid/bin/crsctl stop resource lab.witness
+/u01/app/23.26/grid/bin/crsctl stat res lab.witness
+/u01/app/23.26/grid/bin/crsctl start resource lab.witness
+/u01/app/23.26/grid/bin/crsctl stat res lab.witness
+
+== B7  db01, second try                                            [root] db01
+cd /u01/stage/dg
+export ORACLE_HOME=/u01/app/23.26/grid
+/u01/app/23.26/grid/crs/install/rootcrs.sh -downgrade
+echo "exit code: $?"
+# CLSRSC-591, then two jobs (CLSRSC-640 / CLSRSC-592). Until they are done, nobody answers.
+
+== B8  Job one: tell the inventory                                 [grid] db01
+/u01/app/19.0.0/grid/oui/bin/runInstaller -nowait -waitforcompletion -ignoreSysPrereqs -updateNodeList -silent CRS=true ORACLE_HOME=/u01/app/19.0.0/grid "CLUSTER_NODES=db01,db02"
+# -ignoreSysPrereqs: only because this lab has less memory than Oracle's minimum
+
+== B9  Job two: start the cluster from the old home                [root] BOTH
+/u01/app/19.0.0/grid/bin/crsctl start crs
+
+== B10 Put the old profile back                                    [grid] BOTH
+cp .bash_profile.19c .bash_profile
+exit
+which crsctl
+
+== B11 Are we really back?                                         [grid] db01
+crsctl query crs activeversion -f
+crsctl check cluster -all
+olsnodes -n -s -t
+crsctl query css votedisk
+crsctl stat res lab.witness

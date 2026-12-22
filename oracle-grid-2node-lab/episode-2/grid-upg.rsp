@@ -1,0 +1,8 @@
+oracle.install.responseFileVersion=/oracle/install/rspfmt_crsinstall_response_schema_v23.0.0
+INVENTORY_LOCATION=/u01/app/oraInventory
+installOption=UPGRADE
+ORACLE_BASE=/u01/app/grid
+clusterNodes=db01.exalab.lan,db02.exalab.lan
+ignoreDownNodes=false
+managementOption=NONE
+executeRootScript=false
