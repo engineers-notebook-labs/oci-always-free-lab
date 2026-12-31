@@ -1,0 +1,348 @@
+[
+ {
+  "id": "ytDaily01",
+  "name": "YouTube daily snapshot",
+  "nodes": [
+   {
+    "id": "n1",
+    "name": "Every day 06:00",
+    "type": "n8n-nodes-base.scheduleTrigger",
+    "typeVersion": 1.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "rule": {
+      "interval": [
+       {
+        "field": "days",
+        "triggerAtHour": 6
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": "n0",
+    "name": "Run now (test)",
+    "type": "n8n-nodes-base.manualTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     200
+    ],
+    "parameters": {}
+   },
+   {
+    "id": "n2",
+    "name": "Channel numbers",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     500,
+     100
+    ],
+    "credentials": {
+     "httpQueryAuth": {
+      "id": "ytkey01",
+      "name": "YouTube API key"
+     }
+    },
+    "parameters": {
+     "url": "https://www.googleapis.com/youtube/v3/channels",
+     "authentication": "genericCredentialType",
+     "genericAuthType": "httpQueryAuth",
+     "sendQuery": true,
+     "queryParameters": {
+      "parameters": [
+       {
+        "name": "part",
+        "value": "statistics"
+       },
+       {
+        "name": "id",
+        "value": "={{ $json.CHANNEL_ID }}"
+       }
+      ]
+     },
+     "options": {}
+    }
+   },
+   {
+    "id": "n3",
+    "name": "All uploads (pages)",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     760,
+     100
+    ],
+    "credentials": {
+     "httpQueryAuth": {
+      "id": "ytkey01",
+      "name": "YouTube API key"
+     }
+    },
+    "parameters": {
+     "url": "https://www.googleapis.com/youtube/v3/playlistItems",
+     "authentication": "genericCredentialType",
+     "genericAuthType": "httpQueryAuth",
+     "sendQuery": true,
+     "queryParameters": {
+      "parameters": [
+       {
+        "name": "part",
+        "value": "contentDetails"
+       },
+       {
+        "name": "playlistId",
+        "value": "={{ 'UU' + $json.items[0].id.slice(2) }}"
+       },
+       {
+        "name": "maxResults",
+        "value": "50"
+       }
+      ]
+     },
+     "options": {
+      "pagination": {
+       "pagination": {
+        "parameters": {
+         "parameters": [
+          {
+           "type": "qs",
+           "name": "pageToken",
+           "value": "={{ $response.body.nextPageToken }}"
+          }
+         ]
+        },
+        "paginationCompleteWhen": "other",
+        "completeExpression": "={{ !$response.body.nextPageToken }}",
+        "limitPagesFetched": true,
+        "maxRequests": 20
+       }
+      }
+     }
+    }
+   },
+   {
+    "id": "n4",
+    "name": "Groups of 50 ids",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     1020,
+     100
+    ],
+    "parameters": {
+     "jsCode": "// all video ids from every playlist page, in groups of 50 (the API's limit per call)\nconst ids = $input.all().flatMap(p => (p.json.items || []).map(x => x.contentDetails.videoId));\nconst out = [];\nfor (let i = 0; i < ids.length; i += 50) out.push({ json: { ids: ids.slice(i, i + 50).join(',') } });\nreturn out;"
+    }
+   },
+   {
+    "id": "n5",
+    "name": "Video numbers",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     1280,
+     100
+    ],
+    "credentials": {
+     "httpQueryAuth": {
+      "id": "ytkey01",
+      "name": "YouTube API key"
+     }
+    },
+    "parameters": {
+     "url": "https://www.googleapis.com/youtube/v3/videos",
+     "authentication": "genericCredentialType",
+     "genericAuthType": "httpQueryAuth",
+     "sendQuery": true,
+     "queryParameters": {
+      "parameters": [
+       {
+        "name": "part",
+        "value": "snippet,statistics,contentDetails"
+       },
+       {
+        "name": "id",
+        "value": "={{ $json.ids }}"
+       },
+       {
+        "name": "maxResults",
+        "value": "50"
+       }
+      ]
+     },
+     "options": {}
+    }
+   },
+   {
+    "id": "n6",
+    "name": "One JSON for today",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     1540,
+     100
+    ],
+    "parameters": {
+     "jsCode": "// one JSON document per channel for today\nconst secs = (iso) => { const m = /PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?/.exec(iso || '') || [];\n  return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0); };\nconst day = $now.setZone('Asia/Kolkata').toFormat('yyyy-MM-dd');\nconst videos = $input.all().flatMap(i => i.json.items || []);\nreturn $('Channel numbers').all().map(c => {\n  const ch = c.json.items[0];\n  return { json: { doc: {\n    snap_date: day, channel_id: ch.id,\n    channel: { subscribers: +ch.statistics.subscriberCount, views: +ch.statistics.viewCount, videos: +ch.statistics.videoCount },\n    videos: videos.filter(v => v.snippet.channelId === ch.id).map(v => ({\n      id: v.id, title: v.snippet.title, published: v.snippet.publishedAt.replace('Z', ''),\n      duration_s: secs(v.contentDetails.duration),\n      views: +v.statistics.viewCount || 0, likes: +(v.statistics.likeCount || 0), comments: +(v.statistics.commentCount || 0) })) } } };\n});"
+    }
+   },
+   {
+    "id": "n7",
+    "name": "Save in Oracle 26ai",
+    "type": "n8n-nodes-base.oracleDatabase",
+    "typeVersion": 1,
+    "position": [
+     1800,
+     100
+    ],
+    "credentials": {
+     "oracleDBApi": {
+      "id": "ora01",
+      "name": "Oracle 26ai Free (ytstats)"
+     }
+    },
+    "parameters": {
+     "resource": "database",
+     "operation": "execute",
+     "query": "begin save_snapshot(:doc); end;",
+     "options": {
+      "params": {
+       "values": [
+        {
+         "name": "doc",
+         "datatype": "json",
+         "valueJson": "={{ JSON.stringify($json.doc) }}",
+         "bindDirection": "in"
+        }
+       ]
+      }
+     }
+    }
+   },
+   {
+    "id": "c1",
+    "name": "Channel list (from Oracle)",
+    "type": "n8n-nodes-base.oracleDatabase",
+    "typeVersion": 1,
+    "position": [
+     200,
+     100
+    ],
+    "credentials": {
+     "oracleDBApi": {
+      "id": "ora01",
+      "name": "Oracle 26ai Free (ytstats)"
+     }
+    },
+    "parameters": {
+     "resource": "database",
+     "operation": "execute",
+     "query": "select channel_id, name from channels where active = 'Y' order by name",
+     "options": {}
+    }
+   }
+  ],
+  "connections": {
+   "Every day 06:00": {
+    "main": [
+     [
+      {
+       "node": "Channel list (from Oracle)",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Run now (test)": {
+    "main": [
+     [
+      {
+       "node": "Channel list (from Oracle)",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Channel numbers": {
+    "main": [
+     [
+      {
+       "node": "All uploads (pages)",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "All uploads (pages)": {
+    "main": [
+     [
+      {
+       "node": "Groups of 50 ids",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Groups of 50 ids": {
+    "main": [
+     [
+      {
+       "node": "Video numbers",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Video numbers": {
+    "main": [
+     [
+      {
+       "node": "One JSON for today",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "One JSON for today": {
+    "main": [
+     [
+      {
+       "node": "Save in Oracle 26ai",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Channel list (from Oracle)": {
+    "main": [
+     [
+      {
+       "node": "Channel numbers",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "active": true,
+  "settings": {
+   "executionOrder": "v1",
+   "timezone": "Asia/Kolkata",
+   "errorWorkflow": "ytError01"
+  },
+  "pinData": {}
+ }
+]

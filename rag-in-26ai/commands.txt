@@ -1,0 +1,133 @@
+RAG in Oracle 26ai: Free Local AI DBA Assistant - every command, in video order
+=================================================================================
+Replace <your-server> with your server's public IP address. All scripts are in the rag-lab folder (link in the description).
+Lab: Oracle Cloud Always Free, VM.Standard.A1.Flex 4 OCPU / 24 GB, 100 GB boot volume, Oracle Linux 9,
+Oracle AI Database 26ai Free (PDB FREEPDB1). The Free Tier course on this channel builds that server.
+
+--- Chapter 1: the server -------------------------------------------------------
+Console: Compute > Instances > your server > Actions > More actions > Edit > expand VM.Standard.A1.Flex
+         Number of OCPUs 4, Amount of memory (GB) 24 > Save changes (the server restarts once)
+         Always Free Arm limit = 4 OCPU + 24 GB for ALL your Arm servers together: count them first.
+Console: your server > Storage > Boot volume > Edit > Volume size 100 GB > Save changes   (Always Free: 200 GB in total)
+sudo /usr/libexec/oci-growfs -y                        # on the server: grow the root file system
+nproc; free -g | head -2
+df -h /
+systemctl status oracle-free-26ai --no-pager | head -4
+
+--- Chapter 2: a local AI -------------------------------------------------------
+# on your PC, in the folder with your key and the rag-lab folder:
+scp -i rag-server.key -r rag-lab opc@<your-server>:
+ssh -i rag-server.key opc@<your-server>
+curl -fsSL https://ollama.com/install.sh | sh          # first time: "requires zstd"
+sudo dnf install -y zstd
+curl -fsSL https://ollama.com/install.sh | sh
+ss -ltn | grep 11434                                   # 127.0.0.1 only
+ollama pull phi4-mini                                  # MIT licence
+ollama pull qwen2.5-coder:7b                           # Apache-2.0 licence
+ollama list
+cd rag-lab
+python3 ask_plain.py questions.txt                     # the plain model, no notes
+
+--- Chapter 3: teach the database to read --------------------------------------
+cd ~/rag-lab; . env.sh
+curl -LO https://adwc4pm.objectstorage.us-ashburn-1.oci.customer-oci.com/p/TtH6hL2y25EypZ0-rrczRZ1aXp7v1ONbRBfCiT-BDBN8WLKQ3lgyW6RxCfIFLdA6/n/adwc4pm/b/OML-ai-models/o/all_MiniLM_L12_v2_augmented.zip
+unzip -o all_MiniLM_L12_v2_augmented.zip; ls -lh *.onnx
+sudo mkdir -p /opt/oracle/models && sudo cp all_MiniLM_L12_v2.onnx /opt/oracle/models/ && sudo chown -R oracle:oinstall /opt/oracle/models
+sysdba
+  @raglab_user.sql                                     # asks for a password (hidden)
+  exit
+sqlplus raglab@localhost:1521/FREEPDB1
+  @load_model.sql                                      # 384 numbers per text
+  @rag_notes.sql                                       # notes -> chunks -> vectors -> index
+  @w3.sql                                              # search by meaning
+  exit
+
+--- Documents: a PDF and a story book (the main video, part 3) ------------------
+# needs the model (@load_model.sql) and the network rule (@acl.sql) from the chapters around this one
+# files in rag-lab: travel-leave-policy.pdf (made-up company), aesop.txt (Aesop's Fables, Townsend
+# translation, public domain, from Project Gutenberg)
+ls -lh travel-leave-policy.pdf aesop.txt; grep -c '^## ' aesop.txt
+python3 ask_plain.py docs_questions.txt                 # the plain AI, no documents
+sudo mkdir -p /opt/oracle/docs; sudo cp travel-leave-policy.pdf aesop.txt /opt/oracle/docs/; sudo chown -R oracle:oinstall /opt/oracle/docs
+sysdba
+  @docs_dir.sql                                        # DOCS_DIR, read for RAGLAB only
+  exit
+sqlplus raglab@localhost:1521/FREEPDB1
+  @rag_docs.sql                                        # read (PDF too) -> chunks -> vectors, + ask_doc()
+  @ask_docs.sql                                        # 5 questions + 2 trick questions
+  exit
+# the video first runs the book with 300-word chunks (one honest miss), then sets 120. The file you
+# download already says 120. To see the miss yourself:
+#   sed -i 's/"max":"120","overlap":"0"/"max":"300","overlap":"0"/' rag_docs.sql
+
+--- Chapter 4: same model, with notes -------------------------------------------
+sqlplus raglab@localhost:1521/FREEPDB1
+  @ask_v1.sql                                          # ORA-29273 until the ACL exists
+  exit
+sysdba
+  @acl.sql                                             # localhost:11434 for RAGLAB only
+  exit
+sqlplus raglab@localhost:1521/FREEPDB1
+  @ask_v1.sql                                          # only the 3 closest chunks
+  @ask_v2.sql                                          # the whole note, with the source
+  exit
+
+--- Chapter 5: ask the database itself ------------------------------------------
+sqlplus raglab@localhost:1521/FREEPDB1
+  @orders.sql
+  @verified_sql.sql                                    # the library of checked queries
+  exit
+sysdba
+  alter session set container=FREEPDB1;
+  @ragread_user.sql                                    # read-only user, asks for a password (hidden)
+  exit
+read -rsp "RAGREAD password: " P; echo "$P" > ~/ragread.pw; chmod 600 ~/ragread.pw; echo
+sqlplus ragread@localhost:1521/FREEPDB1
+  delete from raglab.orders;                           # ORA-41900: missing DELETE privilege
+  exit
+./night.sh                                             # session A holds a row lock, session B waits
+python3 ask_db.py "Why are orders stuck right now?"
+
+--- Chapter 6: the false all-clear ----------------------------------------------
+sysdba
+  alter session set container=FREEPDB1;
+  create tablespace orders_ts datafile '/opt/oracle/oradata/FREE/FREEPDB1/orders_ts01.dbf' size 20m autoextend off;
+  alter user raglab quota unlimited on orders_ts;
+  exit
+sqlplus raglab@localhost:1521/FREEPDB1
+  @fill.sql                                            # fills it until ORA-01653
+  exit
+sudo tail -n 2 /opt/oracle/diag/rdbms/free/FREE/trace/alert_FREE.log
+USE_LIBRARY=0 python3 ask_db.py "Is any tablespace almost full?"   # without the library
+python3 ask_db.py "Is any tablespace almost full?"                 # with the library
+
+--- Chapter 7: the alert log ----------------------------------------------------
+sysdba
+  @alert_dir.sql                                       # read on the trace folder, RAGLAB only
+  exit
+sqlplus raglab@localhost:1521/FREEPDB1
+  @rag_alertlog.sql                                    # last 60 KB -> chunks -> vectors
+  @ask_log.sql
+  exit
+sudo grep -B1 'ORA-01653' /opt/oracle/diag/rdbms/free/FREE/trace/alert_FREE.log | tail -n 5   # check the times yourself
+
+--- Chapter 8: one page, three assistants ---------------------------------------
+# on your PC (a tunnel; no port is opened to the internet):
+ssh -L 8080:127.0.0.1:8080 -i rag-server.key opc@<your-server>
+# once: the page logs in as RAGLAB and reads its password from a file only you can read
+read -rsp "RAGLAB password: " P; echo "$P" > ~/raglab.pw; chmod 600 ~/raglab.pw; echo
+cd rag-lab; python3 assistant_web.py
+# then open http://localhost:8080 in your browser. Ctrl+C stops the page.
+
+--- Clean up (when you are done) ------------------------------------------------
+# inside the database (as sysdba, in FREEPDB1):
+#   drop user ragread cascade;  drop user raglab cascade;
+#   drop tablespace orders_ts including contents and datafiles;
+#   drop directory diag_trace;  drop directory model_dir;  drop directory docs_dir;
+#   exec dbms_network_acl_admin.remove_host_ace('localhost', 11434, 11434, xs$ace_type(privilege_list => xs$name_list('http'), principal_name => 'RAGLAB', principal_type => xs_acl.ptype_db))
+# on the server:
+#   ollama rm phi4-mini; ollama rm qwen2.5-coder:7b
+#   sudo rm -rf /opt/oracle/models /opt/oracle/docs ~/ragread.pw ~/raglab.pw
+# the whole server: Console > Compute > Instances > your server > Actions > Terminate
+#   (tick "Permanently delete the attached boot volume"; the Free Tier course shows it)
+# Always Free: Oracle can reclaim an Always Free compute instance that stays idle for 7 days.

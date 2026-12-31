@@ -1,0 +1,96 @@
+The Engineer's Notebook - Free YouTube analytics robot: n8n + Oracle AI Database 26ai Free + local AI + Telegram
+Every command from the video, in order. Replace the <...> parts with your own values. Never paste keys or tokens
+into chats, screenshots or videos.
+
+Server: Oracle Linux 9 on an Always Free Arm VM, with Oracle AI Database 26ai Free and Ollama already installed
+(see the RAG video). User: opc.
+
+------------------------------------------------------------------ 1. n8n in rootless Podman
+sudo dnf -y install podman
+mkdir -p ~/n8n-data ~/.config/containers/systemd
+podman unshare chown 1000:1000 ~/n8n-data
+
+# ~/.config/containers/systemd/n8n.container
+[Unit]
+Description=n8n automation (YouTube analytics robot)
+
+[Container]
+ContainerName=n8n
+Image=docker.io/n8nio/n8n:latest
+Network=host
+Environment=N8N_LISTEN_ADDRESS=127.0.0.1 N8N_SECURE_COOKIE=false GENERIC_TIMEZONE=Asia/Kolkata TZ=Asia/Kolkata N8N_DIAGNOSTICS_ENABLED=false N8N_PERSONALIZATION_ENABLED=false
+Volume=%h/n8n-data:/home/node/.n8n:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+# (end of file)
+
+sudo loginctl enable-linger opc                 # keep my services running after logout
+systemctl --user daemon-reload
+systemctl --user start n8n
+systemctl --user status n8n --no-pager
+podman ps
+
+# the database must start after a reboot too
+sudo systemctl enable oracle-free-26ai
+sudo reboot                                     # test it once; then check: podman ps, and sqlplus
+
+------------------------------------------------------------------ 2. open n8n privately (from your PC)
+ssh -i <your-key> -N -L 127.0.0.1:5678:127.0.0.1:5678 opc@<server-ip>
+# then open http://localhost:5678 in your browser and create the owner account
+
+------------------------------------------------------------------ 3. the database side (as SYS in FREEPDB1, then as YTSTATS)
+-- as SYSDBA:
+alter session set container=FREEPDB1;
+create user ytstats identified by "<password>" default tablespace users quota 500m on users;
+grant create session, create table, create view, create procedure to ytstats;
+-- as YTSTATS: run the files from the video
+@ytstats_tables.sql      -- CHANNEL_DAILY, VIDEO_DAILY, view VIDEO_GAIN
+@save_snapshot.sql       -- first version + wider title column (varchar2(400 char))
+@multi_channel.sql       -- CHANNELS table + save_snapshot(p_doc json)
+@report_facts.sql        -- report_facts(channel_id, days) returns JSON
+@show_numbers.sql        -- the three questions from the video
+insert into channels (channel_id, name, about, active) values ('<your channel id UC...>', '<name>', '<one line about it>', 'Y');
+commit;
+
+------------------------------------------------------------------ 4. YouTube Data API key (free)
+Google Cloud console -> APIs & Services -> enable "YouTube Data API v3"
+Credentials -> Create credentials -> API key -> restrict it to "YouTube Data API v3"
+In n8n: Credentials -> "Query Auth": name = key, value = <your API key>
+
+------------------------------------------------------------------ 5. Telegram bot (free)
+Telegram -> @BotFather -> /newbot -> copy the token (secret!)
+Send your bot one message, then open (in your browser, never share the link):
+  https://api.telegram.org/bot<token>/getUpdates      -> "chat":{"id": <your chat id>}
+In n8n: Credentials -> Telegram API -> Access Token = <token>
+If a token ever leaks: BotFather -> /revoke, then use the new token.
+
+------------------------------------------------------------------ 6. import the workflows (or build them in the UI)
+podman cp yt_daily.json n8n:/tmp/wf.json
+podman exec -u 0 n8n chown node /tmp/wf.json
+podman exec n8n n8n import:workflow --input=/tmp/wf.json
+podman exec -u 0 n8n rm -f /tmp/wf.json
+# IMPORTANT: an import makes the workflow an unpublished draft. Publish it again:
+podman exec n8n n8n update:workflow --id=<workflow id> --active=true
+systemctl --user restart n8n
+podman exec n8n n8n list:workflow --active=true      # every robot must be listed here
+
+# run one now (the running n8n already uses port 5679, so give the one-off run another one)
+podman exec -e N8N_RUNNERS_BROKER_PORT=5690 n8n n8n execute --id=<workflow id>
+
+------------------------------------------------------------------ 7. the local AI
+ollama pull phi4-mini
+# n8n calls it on the server itself: POST http://127.0.0.1:11434/api/generate
+#   {"model":"phi4-mini","prompt":"...","stream":false,"options":{"temperature":0,"num_predict":200}}
+
+------------------------------------------------------------------ 8. clean up (when you are done with the lab)
+systemctl --user stop n8n
+rm ~/.config/containers/systemd/n8n.container && systemctl --user daemon-reload
+podman rmi docker.io/n8nio/n8n:latest
+sudo loginctl disable-linger opc
+-- as SYS: drop user ytstats cascade;
+Delete the API key in Google Cloud and the bot in BotFather (/deletebot).
+Always Free note: Oracle can reclaim an Always Free server that stays idle for 7 days.

@@ -1,0 +1,239 @@
+[
+ {
+  "id": "ytReport01",
+  "name": "YouTube morning report",
+  "nodes": [
+   {
+    "id": "r1",
+    "name": "Every morning 06:30",
+    "type": "n8n-nodes-base.scheduleTrigger",
+    "typeVersion": 1.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "rule": {
+      "interval": [
+       {
+        "field": "days",
+        "triggerAtHour": 6,
+        "triggerAtMinute": 30
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": "r0",
+    "name": "Run now (test)",
+    "type": "n8n-nodes-base.manualTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     200
+    ],
+    "parameters": {}
+   },
+   {
+    "id": "c2",
+    "name": "Channel list (from Oracle)",
+    "type": "n8n-nodes-base.oracleDatabase",
+    "typeVersion": 1,
+    "position": [
+     240,
+     100
+    ],
+    "credentials": {
+     "oracleDBApi": {
+      "id": "ora01",
+      "name": "Oracle 26ai Free (ytstats)"
+     }
+    },
+    "parameters": {
+     "resource": "database",
+     "operation": "execute",
+     "query": "select channel_id, name from channels where active = 'Y' order by name",
+     "options": {}
+    }
+   },
+   {
+    "id": "r2",
+    "name": "Facts from Oracle",
+    "type": "n8n-nodes-base.oracleDatabase",
+    "typeVersion": 1,
+    "position": [
+     480,
+     100
+    ],
+    "credentials": {
+     "oracleDBApi": {
+      "id": "ora01",
+      "name": "Oracle 26ai Free (ytstats)"
+     }
+    },
+    "parameters": {
+     "resource": "database",
+     "operation": "execute",
+     "query": "select report_facts('{{ $json.CHANNEL_ID }}', 1) as facts from dual",
+     "options": {}
+    }
+   },
+   {
+    "id": "r3",
+    "name": "Numbers from Oracle",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     720,
+     100
+    ],
+    "parameters": {
+     "jsCode": "// the numbers come from Oracle; the AI only writes tips about them\nconst n = (x) => Number(x || 0).toLocaleString('en-IN');\nconst d = (a, b) => { const v = (a || 0) - (b || 0); return (v >= 0 ? '+' : '') + n(v); };\nreturn $input.all().map(it => {\n  let f = it.json.FACTS ?? it.json.facts; if (typeof f === 'string') f = JSON.parse(f);\n  const first = f.days === 0;\n  const top = (f.top || []).slice(0, 3).map((t, i) => `${i + 1}. ${t.title.replace(/ ?#shorts/i, '')} (${t.kind}): ${first ? n(t.views) + ' views' : d(t.gained, 0) + ' views'}`).join('\\n');\n  const head = [\n    `📊 ${f.channel} · ${f.today}`,\n    `Subscribers: ${n(f.subs_now)} (${first ? 'first day' : d(f.subs_now, f.subs_then)})`,\n    `Views: ${n(f.views_now)} (${first ? 'first day' : d(f.views_now, f.views_then)})`,\n    `Shorts: ${f.shorts.count} videos, ${n(f.shorts.views)} views`,\n    `Long: ${f.longs.count} videos, ${n(f.longs.views)} views (typical long video: ${n(f.longs.median_views)})`,\n    '', first ? 'Top videos (all time):' : 'Top videos since yesterday:', top\n  ].join('\\n');\n  const prompt = `You advise this YouTube channel: ${f.about}. It has ${f.subs_now} subscribers.\nThese numbers are real (JSON): ${JSON.stringify(f)}\nThe owner's question: what should I do next to get more viewers to watch longer and subscribe?\nWrite exactly 3 tips, one short line each, each starting with \"- \".\nEach tip must point at a number above. Use only these numbers. Do not invent any number. No intro, no closing line.`;\n  return { json: { head, prompt } };\n});"
+    }
+   },
+   {
+    "id": "r4",
+    "name": "Ask the local AI",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     960,
+     100
+    ],
+    "parameters": {
+     "method": "POST",
+     "url": "http://127.0.0.1:11434/api/generate",
+     "sendBody": true,
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify({ model: 'phi4-mini', prompt: $json.prompt, stream: false, options: { temperature: 0, num_predict: 200 } }) }}",
+     "options": {
+      "timeout": 300000
+     }
+    }
+   },
+   {
+    "id": "r5",
+    "name": "Write the message",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     1200,
+     100
+    ],
+    "parameters": {
+     "jsCode": "const heads = $('Numbers from Oracle').all();\nreturn $input.all().map((it, i) => {\n  const tips = (it.json.response || '').trim().split('\\n').filter(l => l.trim().startsWith('-')).slice(0, 3).join('\\n');\n  return { json: { text: heads[i].json.head + '\\n\\n🤖 Tips from the local AI (phi4-mini, on my server):\\n' + (tips || '(no tips today)') } };\n});"
+    }
+   },
+   {
+    "id": "r6",
+    "name": "Send to my phone",
+    "type": "n8n-nodes-base.telegram",
+    "typeVersion": 1.2,
+    "position": [
+     1440,
+     100
+    ],
+    "credentials": {
+     "telegramApi": {
+      "id": "tg01",
+      "name": "Notebook Report Bot"
+     }
+    },
+    "parameters": {
+     "chatId": "__CHAT__",
+     "text": "={{ $json.text }}",
+     "additionalFields": {
+      "appendAttribution": false
+     }
+    }
+   }
+  ],
+  "connections": {
+   "Every morning 06:30": {
+    "main": [
+     [
+      {
+       "node": "Channel list (from Oracle)",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Run now (test)": {
+    "main": [
+     [
+      {
+       "node": "Channel list (from Oracle)",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Channel list (from Oracle)": {
+    "main": [
+     [
+      {
+       "node": "Facts from Oracle",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Facts from Oracle": {
+    "main": [
+     [
+      {
+       "node": "Numbers from Oracle",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Numbers from Oracle": {
+    "main": [
+     [
+      {
+       "node": "Ask the local AI",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Ask the local AI": {
+    "main": [
+     [
+      {
+       "node": "Write the message",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Write the message": {
+    "main": [
+     [
+      {
+       "node": "Send to my phone",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "active": true,
+  "settings": {
+   "executionOrder": "v1",
+   "timezone": "Asia/Kolkata",
+   "errorWorkflow": "ytError01"
+  },
+  "pinData": {}
+ }
+]

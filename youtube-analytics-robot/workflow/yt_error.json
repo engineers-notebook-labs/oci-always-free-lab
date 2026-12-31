@@ -1,0 +1,85 @@
+[
+ {
+  "id": "ytError01",
+  "name": "Alert me if a robot run fails",
+  "active": false,
+  "settings": {
+   "executionOrder": "v1",
+   "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "nodes": [
+   {
+    "id": "e1",
+    "name": "When a workflow fails",
+    "type": "n8n-nodes-base.errorTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     100
+    ],
+    "parameters": {}
+   },
+   {
+    "id": "e2",
+    "name": "Write the alert",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     260,
+     100
+    ],
+    "parameters": {
+     "jsCode": "const e = $json.execution || {};\nconst w = $json.workflow || {};\nconst err = e.error || {};\nconst when = new Date().toLocaleString('en-IN', {timeZone: 'Asia/Kolkata'});\nconst text = '⚠️ Robot problem\\n' +\n  'Workflow: ' + (w.name || '?') + '\\n' +\n  'Step: ' + (e.lastNodeExecuted || '?') + '\\n' +\n  'Error: ' + String(err.message || 'unknown').slice(0, 300) + '\\n' +\n  'Time: ' + when + ' IST\\n' +\n  'Run id: ' + (e.id || '?');\nreturn [{json: {text}}];"
+    }
+   },
+   {
+    "id": "e3",
+    "name": "Send to my phone",
+    "type": "n8n-nodes-base.telegram",
+    "typeVersion": 1.2,
+    "position": [
+     520,
+     100
+    ],
+    "credentials": {
+     "telegramApi": {
+      "id": "tg01",
+      "name": "Notebook Report Bot"
+     }
+    },
+    "parameters": {
+     "chatId": "__CHAT__",
+     "text": "={{ $json.text }}",
+     "additionalFields": {
+      "appendAttribution": false
+     }
+    }
+   }
+  ],
+  "connections": {
+   "When a workflow fails": {
+    "main": [
+     [
+      {
+       "node": "Write the alert",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Write the alert": {
+    "main": [
+     [
+      {
+       "node": "Send to my phone",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  }
+ }
+]
