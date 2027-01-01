@@ -1,0 +1,92 @@
+AWR REPORT EXPLAINED: FREE AI vs ORACLE ADDM  -  every command from the video, in order
+=======================================================================================
+Lab: Oracle AI Database 26ai Free (FREEPDB1) + Ollama phi4-mini, on one free cloud server (Oracle Linux 9).
+Replace every <...> with your own value. Passwords are typed at a hidden prompt or read from a file
+that only you can read; never put them on the command line.
+Independent educational material, not affiliated with or endorsed by Oracle. Lab databases only.
+
+LICENCE FIRST
+-------------
+26ai Free includes the Diagnostics and Tuning Packs.
+On Enterprise Edition, AWR and ADDM need the paid Diagnostics Pack, and the SQL Tuning Advisor also
+needs the paid Tuning Pack. Check Oracle's Database Licensing Information User Manual before using this at work.
+
+0. FILES ON THE SERVER
+----------------------
+mkdir -p ~/awr-lab && cd ~/awr-lab          # copy this folder here (sql/, rag/, robot/, *.sh, ask_ai.py)
+chmod +x *.sh
+# sys.sh runs a SQL file as SYSDBA inside FREEPDB1 (uses sudo -u oracle)
+
+1. CHECK AWR IS READY  (chapter 1)
+---------------------------------
+./sys.sh sql/a0_check.sql                   # cpu_count, pack access, PDB autoflush, snapshot interval/retention
+
+2. LAB USER + TABLES  (chapter 2)
+---------------------------------
+# as SYSDBA (asks for the AWRLAB password, hidden):
+sudo -u oracle env ORACLE_HOME=/opt/oracle/product/26ai/dbhomeFree ORACLE_SID=FREE \
+  /opt/oracle/product/26ai/dbhomeFree/bin/sqlplus / as sysdba @sql/awrlab_user.sql
+# save the same password for the load script (only you can read it):
+umask 077; read -rs -p "AWRLAB password: " P; echo "$P" > ~/awrlab.pw; unset P
+sqlplus awrlab@localhost:1521/FREEPDB1
+  @sql/setup.sql                            -- ORDERS (2,000,000 rows, no index on CUST_ID) + HOT (50 rows)
+
+3. PROBLEM 1: THE MISSING INDEX
+-------------------------------
+cat sql/p1_load.sql
+./run_load.sh p1_load.sql 4 120             # snapshot, 4 sessions x 120 s, snapshot -> prints begin/end snap ids
+./extract.sh <b> <e> > extract_p1.txt       # the ~30-line extract for the AI
+python3 ask_ai.py extract_p1.txt            # the free AI alone
+./addm.sh <b> <e> p1                        # Oracle ADDM on the same pair (full report in addm_p1.txt)
+sqlplus awrlab@localhost:1521/FREEPDB1 @sql/p1_fix.sql        -- create index orders_cust_ix
+./run_load.sh p1_load.sql 4 120             # same load again; compare executions in the extract
+
+4. PROBLEM 2: THE HOT ROW
+-------------------------
+cat sql/p2_load.sql
+./run_load.sh p2_load.sql 8 120 yes         # 8 sessions, all on the SAME row
+./extract.sh <b> <e> > extract_p2.txt
+python3 ask_ai.py extract_p2.txt
+./addm.sh <b> <e> p2
+./run_load.sh p2_load.sql 8 120 no          # the fix: each session its own row
+
+5. PROBLEM 3: SQL THAT IS NEVER SHARED
+--------------------------------------
+cat sql/p3_load.sql                         # literals glued into the SQL text
+./run_load.sh p3_load.sql 4 120
+./extract.sh <b> <e> > extract_p3.txt
+python3 ask_ai.py extract_p3.txt
+./addm.sh <b> <e> p3
+cat sql/p3_fix_load.sql                     # the same lookup with a bind variable
+./run_load.sh p3_fix_load.sql 4 120
+
+6. ROUND 2: GIVE THE AI MY NOTES
+--------------------------------
+cat rag/tuning_notes.txt                    # 7 notes in my own words from Oracle's public Performance Tuning Guide
+python3 rag/ask_ai_notes.py rag/tuning_notes.txt extract_p1.txt   # same for p2, p3
+# note: awr_extract.sql in this folder skips zero-second wait lines (in the video, the AI misread one)
+
+7. ROUND 3: LET THE AI EXPLAIN ADDM
+-----------------------------------
+python3 rag/explain_addm.py addm_p2.txt     # same for p3, p1
+
+8. SIDE LESSON: TAKE AN AWR SOMEWHERE ELSE
+------------------------------------------
+sudo mkdir -p /opt/oracle/awrdump && sudo chown oracle:oinstall /opt/oracle/awrdump
+cat sql/dump_export.sql                     # answers awrextr.sql's questions up front
+./sys.sh sql/dump_export.sql <b> <e>        # Data Pump export -> /opt/oracle/awrdump/awr_p3.dmp
+ls -lh /opt/oracle/awrdump/
+./sys.sh sql/dump_load.sql                  # awrload.sql into the CDB root, staging schema AWR_STAGE
+./sys.sh sql/dump_report.sql <b> <e>        # AWR report from the loaded copy (the other dbid)
+# A dump holds SQL text, schema and host names: a dump from work stays at work, never in a public AI chat.
+
+9. THE NIGHTLY ROBOT (n8n on the same server, see the youtube-analytics-robot folder for the n8n install)
+-------------------------------------------------------------------------------------------------------
+# user AWRBOT with only what it needs (asks for the password, hidden):
+sudo -u oracle env ORACLE_HOME=/opt/oracle/product/26ai/dbhomeFree ORACLE_SID=FREE \
+  /opt/oracle/product/26ai/dbhomeFree/bin/sqlplus / as sysdba @robot/awrbot_user.sql
+sqlplus awrbot@localhost:1521/FREEPDB1 @robot/health_facts.sql   -- function health_facts(hours) -> JSON
+sqlplus awrbot@localhost:1521/FREEPDB1 @robot/health_check.sql   -- try it after a load (last hour)
+# in n8n: create credentials "Oracle" (user awrbot, FREEPDB1) and "Telegram" (your bot token),
+# import robot/db_health.json, replace __CHAT__ with your Telegram chat id, pick the credentials, publish.
+# It runs every morning at 06:45 on the last 24 hours ("Run now (test)" = the last hour).

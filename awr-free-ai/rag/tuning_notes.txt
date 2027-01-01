@@ -1,0 +1,8 @@
+DBA NOTES (my own summary of Oracle's public Database Performance Tuning Guide and Database Reference)
+N1. Start from the top foreground wait events and the top SQL by elapsed time. The biggest share of DB time is the main problem.
+N2. "enq: TX - row lock contention" means sessions wait for a row another session has locked and not yet committed. The fix is in the application: shorter transactions, commit sooner, do not make every session update the same row.
+N3. A high "hard parse" count per second (close to the total parses) plus waits like "library cache: mutex X", "latch: shared pool" or "row cache mutex" means SQL is not being shared, usually literals instead of bind variables. The fix is bind variables (cursor_sharing=FORCE is a workaround).
+N4. One SELECT with very high buffer gets per execution and few executions usually reads far more blocks than it returns: a full scan where an index on the filter column would help. Name the SQL_ID and the column.
+N5. "resmgr:cpu quantum" means Resource Manager is holding sessions back because of a CPU limit. On Oracle Database Free the CPU limit is fixed (2 threads), so it is a symptom of too much CPU work, not the root cause.
+N6. DB CPU far below DB time means sessions are waiting, not working. DB CPU close to DB time means the work itself is the problem.
+N7. Prove a fix with work done in the same interval (executions, gets per execution, parses per second), not only with lower DB time.

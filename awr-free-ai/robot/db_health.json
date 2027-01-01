@@ -1,0 +1,231 @@
+[
+ {
+  "id": "dbHealth01",
+  "name": "DB health every night (AWR + ADDM + local AI)",
+  "nodes": [
+   {
+    "id": "Every_night_06:45",
+    "name": "Every night 06:45",
+    "type": "n8n-nodes-base.scheduleTrigger",
+    "typeVersion": 1.2,
+    "position": [
+     0,
+     0
+    ],
+    "parameters": {
+     "rule": {
+      "interval": [
+       {
+        "field": "days",
+        "triggerAtHour": 6,
+        "triggerAtMinute": 45
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": "Run_now_(test)",
+    "name": "Run now (test)",
+    "type": "n8n-nodes-base.manualTrigger",
+    "typeVersion": 1,
+    "position": [
+     0,
+     200
+    ],
+    "parameters": {}
+   },
+   {
+    "id": "Which_window?",
+    "name": "Which window?",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     240,
+     100
+    ],
+    "parameters": {
+     "jsCode": "// nightly run: the last 24 hours. \"Run now\": only the last hour (to test right after a load).\nreturn [{ json: { hours: $input.first().json.timestamp ? 24 : 1 } }];"
+    }
+   },
+   {
+    "id": "ADDM_from_Oracle",
+    "name": "ADDM from Oracle",
+    "type": "n8n-nodes-base.oracleDatabase",
+    "typeVersion": 1,
+    "position": [
+     480,
+     100
+    ],
+    "parameters": {
+     "resource": "database",
+     "operation": "execute",
+     "query": "select health_facts({{ $json.hours }}) as facts from dual",
+     "options": {}
+    },
+    "credentials": {
+     "oracleDBApi": {
+      "id": "ora02",
+      "name": "Oracle 26ai Free (awrbot)"
+     }
+    }
+   },
+   {
+    "id": "Findings_from_Oracle",
+    "name": "Findings from Oracle",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     720,
+     100
+    ],
+    "parameters": {
+     "jsCode": "// Oracle did the diagnosis (ADDM). This step only formats it and asks the AI to explain finding 1.\nlet f = $json.FACTS ?? $json.facts; if (typeof f === 'string') f = JSON.parse(f);\nif (f.error) return [{ json: { head: `🩺 DB health · ${f.error}`, prompt: '' } }];\nconst fs = f.findings || [];\nconst lines = fs.map((x, i) => `${i + 1}. ${x.name}: ${x.pct}% of activity`);\nconst head = [`🩺 DB health · ${f.db} · ${f.from} → ${f.to} IST`,\n  `Snapshots ${f.begin_snap}–${f.end_snap} · DB time ${f.db_time_s} s · avg active sessions ${f.active_sessions}`,\n  '', fs.length ? 'Oracle ADDM found:' : 'Oracle ADDM found no problems.', ...lines].join('\\n');\n// \"Top SQL Statements\" is a symptom of the other findings: explain the most specific finding first (my rule)\nconst top = fs.find(x => x.name !== 'Top SQL Statements') || fs[0];\nconst sql = fs.find(x => x.name === 'Top SQL Statements' && x !== top);\nconst prompt = top ? `You are a senior Oracle DBA mentoring a junior DBA. Below is Oracle ADDM's main finding.\nIn at most 4 plain-English lines: what is happening, why it hurts, and the exact next step. Do not invent numbers.\n\nFinding: ${top.name} (${top.pct}% of activity)\n${top.message}\nActions:\n${(top.actions || []).slice(0, 3).join('\\n')}` + (sql ? `\nSupporting evidence (the SQL that suffers): ${(sql.actions || [])[0] || ''}` : '') : '';\nreturn [{ json: { head, prompt } }];"
+    }
+   },
+   {
+    "id": "Ask_the_local_AI",
+    "name": "Ask the local AI",
+    "type": "n8n-nodes-base.httpRequest",
+    "typeVersion": 4.2,
+    "position": [
+     960,
+     100
+    ],
+    "parameters": {
+     "method": "POST",
+     "url": "http://127.0.0.1:11434/api/generate",
+     "sendBody": true,
+     "specifyBody": "json",
+     "jsonBody": "={{ JSON.stringify({ model: 'phi4-mini', prompt: $json.prompt || 'Say: no problems today.', stream: false, options: { temperature: 0, num_predict: 200 } }) }}",
+     "options": {
+      "timeout": 300000
+     }
+    }
+   },
+   {
+    "id": "Write_the_message",
+    "name": "Write the message",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+     1200,
+     100
+    ],
+    "parameters": {
+     "jsCode": "const head = $('Findings from Oracle').first().json.head;\nconst words = $('Findings from Oracle').first().json.prompt ? ($json.response || '').trim() : '';  // nothing to explain -> no AI text\nconst esc = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');   // sent as HTML: an odd SQL_ID underscore broke Markdown\nreturn [{ json: { text: esc(head + (words ? '\\n\\n🤖 In plain words (phi4-mini, on my server):\\n' + words : '')) } }];"
+    }
+   },
+   {
+    "id": "Send_to_my_phone",
+    "name": "Send to my phone",
+    "type": "n8n-nodes-base.telegram",
+    "typeVersion": 1.2,
+    "position": [
+     1440,
+     100
+    ],
+    "parameters": {
+     "chatId": "__CHAT__",
+     "text": "={{ $json.text }}",
+     "additionalFields": {
+      "appendAttribution": false,
+      "parse_mode": "HTML"
+     }
+    },
+    "credentials": {
+     "telegramApi": {
+      "id": "tg01",
+      "name": "Notebook Report Bot"
+     }
+    }
+   }
+  ],
+  "connections": {
+   "Every night 06:45": {
+    "main": [
+     [
+      {
+       "node": "Which window?",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Run now (test)": {
+    "main": [
+     [
+      {
+       "node": "Which window?",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Which window?": {
+    "main": [
+     [
+      {
+       "node": "ADDM from Oracle",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "ADDM from Oracle": {
+    "main": [
+     [
+      {
+       "node": "Findings from Oracle",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Findings from Oracle": {
+    "main": [
+     [
+      {
+       "node": "Ask the local AI",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Ask the local AI": {
+    "main": [
+     [
+      {
+       "node": "Write the message",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Write the message": {
+    "main": [
+     [
+      {
+       "node": "Send to my phone",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "active": true,
+  "settings": {
+   "executionOrder": "v1",
+   "timezone": "Asia/Kolkata",
+   "errorWorkflow": "ytError01"
+  },
+  "pinData": {}
+ }
+]
